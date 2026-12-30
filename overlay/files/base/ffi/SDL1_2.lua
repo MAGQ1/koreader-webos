@@ -67,6 +67,8 @@ int SDL_Flip(SDL12_Surface *screen);
 int SDL_LockSurface(SDL12_Surface *surface);
 void SDL_UnlockSurface(SDL12_Surface *surface);
 int SDL_PollEvent(SDL12_Event *event);
+void *SDL_JoystickOpen(int index);
+int16_t SDL_JoystickGetAxis(void *joystick, int axis);
 int SDL_WaitEvent(SDL12_Event *event);
 void SDL_Delay(uint32_t ms);
 uint32_t SDL_GetTicks(void);
@@ -98,6 +100,13 @@ local PDL_SENSOR_ORIENTATION = 7
 
 -- The TouchPad panel.
 local SCREEN_W, SCREEN_H, SCREEN_BPP = 1024, 768, 16
+-- LuneOS runs us through its pdk-run, which sets these. The screen can have any size there, and is not
+-- mounted sideways like the TouchPad's.
+local is_luneos = os.getenv("PDK_APP_DIR") ~= nil
+if is_luneos then
+    SCREEN_W = tonumber(os.getenv("PDK_SCREEN_WIDTH")) or SCREEN_W
+    SCREEN_H = tonumber(os.getenv("PDK_SCREEN_HEIGHT")) or SCREEN_H
+end
 local MAX_FINGERS = 5
 -- Poll interval while waiting: SDL 1.2 has no SDL_WaitEventTimeout, and the tilt sensor is polled too.
 local POLL_MS = 15
@@ -112,6 +121,7 @@ local S = {
     MSC_GYRO = tonumber(C.MSC_GYRO),
     w = SCREEN_W,
     h = SCREEN_H,
+    is_luneos = is_luneos,
 }
 
 -- PDL_SENSOR_ORIENTATION reading -> KOReader rotation mode.
@@ -175,7 +185,11 @@ function S.open()
     end
 
     -- Tilt sensor, for auto-rotation.
-    if PDL.PDL_SensorExists(PDL_SENSOR_ORIENTATION) ~= 0 then
+    if is_luneos then
+        -- No orientation sensor in LuneOS's PDL, but the accelerometer is joystick 0, as on webOS.
+        S.joystick = SDL.SDL_JoystickOpen(0)
+        S.has_orientation = S.joystick ~= nil
+    elseif PDL.PDL_SensorExists(PDL_SENSOR_ORIENTATION) ~= 0 then
         S.has_orientation = PDL.PDL_EnableSensor(PDL_SENSOR_ORIENTATION, 1) == 0
     end
     return true
@@ -239,6 +253,7 @@ end
 -- which is right only in the upright pose. Same conversion as Input:adjustTouchSwitchAxesAndMirrorX
 -- uses for the SDL emulator in portrait.)
 local function toLogical(px, py)
+    if is_luneos then return px, py end -- no turned buffer there
     return S.h - 1 - py, px
 end
 
@@ -316,9 +331,36 @@ local last_orientation = nil
 S.last_orientation = nil
 local next_sensor_poll = 0
 
+-- LuneOS does not turn PDK apps (webOS did not either), so we go by the accelerometer. Axis 0 is
+-- positive with the right edge up, axis 1 is negative with the top edge up; 32768 is 1 g.
+-- Returns nil when it lies flat, is between two poses, or has no sensor (all axes read 0).
+local function accelerometerMode()
+    local x = SDL.SDL_JoystickGetAxis(S.joystick, 0)
+    local y = -SDL.SDL_JoystickGetAxis(S.joystick, 1)
+    local ax, ay = math.abs(x), math.abs(y)
+    if math.max(ax, ay) < 0.5 * 32768 or math.max(ax, ay) < 1.7 * math.min(ax, ay) then return nil end
+    if ay > ax then
+        return tonumber(y > 0 and C.DEVICE_ROTATED_UPRIGHT or C.DEVICE_ROTATED_UPSIDE_DOWN)
+    end
+    return tonumber(x > 0 and C.DEVICE_ROTATED_COUNTER_CLOCKWISE or C.DEVICE_ROTATED_CLOCKWISE)
+end
+
+local seen_mode, last_mode = nil, nil
+
 local function pollOrientation(now)
     if not S.has_orientation or now < next_sensor_poll then return end
     next_sensor_poll = now + SENSOR_POLL_MS
+
+    if is_luneos then
+        -- Two readings in a row have to agree, so that a shake doesn't turn the page.
+        local mode = accelerometerMode()
+        if mode and mode == seen_mode and mode ~= last_mode then
+            last_mode = mode
+            genEmuEvent(C.EV_MSC, S.MSC_GYRO, mode)
+        end
+        seen_mode = mode
+        return
+    end
 
     local latest
     for _ = 1, 32 do

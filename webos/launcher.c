@@ -227,6 +227,11 @@ static int run_koreader(const char *kodir)
             fprintf(stderr, "launcher: chdir(%s) failed: %s\n", kodir, strerror(errno));
             _exit(1);
         }
+        /* A package made on Windows marks nothing as executable, and LuneOS only does that for the launcher. */
+        if (access("./luajit", X_OK) != 0)
+            chmod("./luajit", 0755);
+        if (access("./sdcv", X_OK) != 0)
+            chmod("./sdcv", 0755);
         /* The launch parameter ("{ }") is deliberately not forwarded: KOReader would treat it as a path. */
         execl("./luajit", "luajit", "./reader.lua", "/media/internal", (char *) NULL);
         fprintf(stderr, "launcher: exec ./luajit failed: %s\n", strerror(errno));
@@ -313,7 +318,13 @@ int main(int argc, char **argv)
     setenv("KO_HOME", DATA_DIR, 1);
     setenv("HOME", "/media/internal", 1);
     /* Keep the bundled libstdc++ / libgcc_s (the device's are from 2008) ahead of the system ones. */
-    setenv("LD_LIBRARY_PATH", libs, 1);
+    {
+        /* LuneOS names the folders with SDL, libpdl and the C library here: keep them, after ours. */
+        const char *old = getenv("PDK_APP_DIR") ? getenv("LD_LIBRARY_PATH") : NULL;
+        char path[PATH_MAX * 3];
+        snprintf(path, sizeof(path), "%s%s%s", libs, old && *old ? ":" : "", old ? old : "");
+        setenv("LD_LIBRARY_PATH", path, 1);
+    }
 
     signal(SIGTERM, forward_signal);
     signal(SIGINT, forward_signal);
