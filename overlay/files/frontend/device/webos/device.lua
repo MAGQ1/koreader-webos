@@ -42,6 +42,14 @@ function WebOS:init()
         debug = logger.dbg,
     }
 
+    local SDL = require("ffi/SDL1_2")
+    if SDL.is_luneos then
+        self.model = "LuneOS"
+        -- Keep everything about as big, compared to the screen, as on the TouchPad.
+        self.screen_dpi = math.floor(self.screen_dpi * math.min(SDL.w, SDL.h) / 768)
+        self.screen:setDPI(self.screen_dpi)
+    end
+
     self.input = require("device/input"):new{
         device = self,
         -- No hardware keys worth mapping: touch is everything.

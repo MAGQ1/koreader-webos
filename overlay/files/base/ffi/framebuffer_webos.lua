@@ -11,7 +11,7 @@ local BB = require("ffi/blitbuffer")
 local SDL = require("ffi/SDL1_2")
 
 local framebuffer = {
-    is_always_portrait = true,
+    is_always_portrait = not SDL.is_luneos,
 }
 
 function framebuffer:init()
